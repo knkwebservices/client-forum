@@ -1,7 +1,6 @@
 <div class="clientforum">
   <div class="cf-board-header">
-    <h2>Forum</h2>
-    <div style="display:flex;gap:8px;align-items:center;">
+    <div style="display:flex;gap:8px;align-items:center;margin-left:auto;">
       <form method="get" style="display:flex;gap:6px;">
         <input type="hidden" name="m" value="clientforum">
         <input type="hidden" name="forumaction" value="search">

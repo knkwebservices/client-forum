@@ -2,7 +2,7 @@
   <h2>Edit Post</h2>
 
   {if $error}
-    <div class="alert alert-danger">{$error}</div>
+    <div class="alert alert-danger">{$error|escape}</div>
   {/if}
 
   <form method="post" action="index.php?m=clientforum&forumaction=editpost&post_id={$post->id}">
@@ -24,6 +24,6 @@
     <button type="submit" class="btn btn-primary">Save Changes</button>
     <a href="index.php?m=clientforum&forumaction=thread&thread_id={$thread->id}" class="btn btn-default">Cancel</a>
   </form>
-  <script src="modules/addons/clientforum/js/editor.js?v=2.2.3"></script>
+  <script src="modules/addons/clientforum/js/editor.js?v={$cfVersion}"></script>
   <script>attachMarkdownEditor('cf-editpost-body');</script>
 </div>

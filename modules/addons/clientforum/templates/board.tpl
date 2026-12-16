@@ -33,5 +33,13 @@
     </tbody>
   </table>
 
+  {if $pages > 1}
+    <div class="cf-pager">
+      {if $page > 1}<a class="btn btn-default btn-sm" href="index.php?m=clientforum&forumaction=board&board_id={$board->id}&page={$page - 1}">&larr; Previous</a>{/if}
+      <span>Page {$page} of {$pages}</span>
+      {if $page < $pages}<a class="btn btn-default btn-sm" href="index.php?m=clientforum&forumaction=board&board_id={$board->id}&page={$page + 1}">Next &rarr;</a>{/if}
+    </div>
+  {/if}
+
   <a href="index.php?m=clientforum">&larr; Back to Forum</a>
 </div>

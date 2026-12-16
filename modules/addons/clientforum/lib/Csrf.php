@@ -38,7 +38,7 @@ class Csrf
      */
     public static function validate($formName, $submittedToken)
     {
-        if (empty($_SESSION[self::SESSION_KEY][$formName]) || empty($submittedToken)) {
+        if (empty($_SESSION[self::SESSION_KEY][$formName]) || !is_string($submittedToken) || $submittedToken === '') {
             return false;
         }
 

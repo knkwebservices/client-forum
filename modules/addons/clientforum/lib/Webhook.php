@@ -54,6 +54,9 @@ class Webhook
     /** Returns null on success, or an error message string on failure. */
     public static function sendSlack($webhookUrl, $text)
     {
+        // Escape Slack's control characters so a thread title like
+        // <!channel> or <@U123> is shown as text and never pings anyone.
+        $text = str_replace(['&', '<', '>'], ['&amp;', '&lt;', '&gt;'], (string) $text);
         return self::post($webhookUrl, ['text' => $text]);
     }
 
@@ -64,7 +67,9 @@ class Webhook
         if (mb_strlen($text) > 2000) {
             $text = mb_substr($text, 0, 1997) . '...';
         }
-        return self::post($webhookUrl, ['content' => $text]);
+        // allowed_mentions with an empty parse list: @everyone, @here and
+        // user/role mentions typed into a thread title never ping anyone.
+        return self::post($webhookUrl, ['content' => $text, 'allowed_mentions' => ['parse' => []]]);
     }
 
     protected static function post($url, array $payload)

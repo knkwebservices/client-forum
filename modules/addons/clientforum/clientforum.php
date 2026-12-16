@@ -34,10 +34,37 @@ function clientforum_decode($value)
     return html_entity_decode((string) $value, ENT_QUOTES | ENT_HTML5, 'UTF-8');
 }
 
+/**
+ * Drops request values of the wrong shape (a list where text belongs, or
+ * the other way round), so a made-up request can't cause a PHP error.
+ */
+function clientforum_clean_request()
+{
+    $lists = ['product_ids'];
+    foreach ([&$_GET, &$_POST, &$_REQUEST] as &$source) {
+        foreach ($source as $key => $value) {
+            if (in_array($key, $lists, true)) {
+                $source[$key] = is_array($value) ? array_filter($value, 'is_scalar') : [];
+            } elseif (is_array($value)) {
+                unset($source[$key]);
+            }
+        }
+    }
+    unset($source);
+}
+
+function clientforum_h($value)
+{
+    return htmlspecialchars((string) $value, ENT_QUOTES, 'UTF-8');
+}
+
 function clientforum_input($key)
 {
     return trim(clientforum_decode($_POST[$key] ?? ''));
 }
+
+/** The forum's version, also used to load fresh CSS and JavaScript after an update. */
+const CLIENTFORUM_VERSION = '2.2.4';
 
 /**
  * Posts saved before v2.2.1 may already contain encoded entities;
@@ -93,6 +120,13 @@ function clientforum_set_setting($name, $value)
     }
 }
 
+/** WHMCS saves an unticked box as an empty value. Never saved at all means the default, on. */
+function clientforum_notify_enabled()
+{
+    $value = clientforum_get_setting('notify_new_thread');
+    return $value === null || !in_array(strtolower(trim((string) $value)), ['', 'no', 'off', '0'], true);
+}
+
 /**
  * Fires the configured Slack/Discord webhook(s) for a newly created
  * thread, if notifications are enabled and at least one webhook URL is
@@ -103,7 +137,7 @@ function clientforum_set_setting($name, $value)
  */
 function clientforum_notify_new_thread($threadId, $boardName, $context = 'New thread')
 {
-    if (clientforum_get_setting('notify_new_thread') === 'no') {
+    if (!clientforum_notify_enabled()) {
         return;
     }
 
@@ -117,7 +151,7 @@ function clientforum_notify_new_thread($threadId, $boardName, $context = 'New th
     if (!$thread) return;
 
     $client = Capsule::table('tblclients')->where('id', $thread->client_id)->first();
-    $authorName = $client ? trim($client->firstname . ' ' . $client->lastname) : 'A client';
+    $authorName = $client ? clientforum_decode(trim($client->firstname . ' ' . $client->lastname)) : 'A client';
 
     // WHMCS\Config\Setting::getValue('SystemURL') is the documented way
     // to get the install's base URL from within a module — verified
@@ -143,7 +177,7 @@ function clientforum_config()
     return [
         'name' => 'Client Forum (Free)',
         'description' => 'Adds a native, SSO-integrated support forum to the client area — no separate login, optional product-gated boards.',
-        'version' => '2.2.3-free',
+        'version' => CLIENTFORUM_VERSION . '-free',
         'author' => 'K & K Web Services',
         'fields' => [
             'default_language' => [
@@ -154,10 +188,11 @@ function clientforum_config()
                 'Description' => 'Fallback language if the client\'s selected language has no translation file.',
             ],
             'posts_per_page' => [
-                'FriendlyName' => 'Posts Per Page',
+                'FriendlyName' => 'Threads Per Page',
                 'Type' => 'text',
                 'Size' => '5',
                 'Default' => '20',
+                'Description' => 'How many threads a board shows on one page (5 to 100).',
             ],
             'require_verified_email' => [
                 'FriendlyName' => 'Require Verified Email to Post',
@@ -370,6 +405,20 @@ function clientforum_upgrade($vars)
         // search before the indexes existed).
         clientforum_ensure_fulltext_indexes();
     }
+
+    if (version_compare($currentVersion, '2.2.4-free', '<')) {
+        // Names typed on the admin page used to be saved HTML-encoded, so
+        // "Q&A" showed as "Q&amp;A" to members.
+        foreach (['mod_forum_categories' => ['name'], 'mod_forum_boards' => ['name', 'description']] as $table => $columns) {
+            foreach (Capsule::table($table)->get() as $row) {
+                $fixed = [];
+                foreach ($columns as $column) {
+                    $fixed[$column] = $row->$column === null ? null : clientforum_decode($row->$column);
+                }
+                Capsule::table($table)->where('id', $row->id)->update($fixed);
+            }
+        }
+    }
 }
 
 // ---------------------------------------------------------------------
@@ -377,21 +426,22 @@ function clientforum_upgrade($vars)
 // ---------------------------------------------------------------------
 function clientforum_output($vars)
 {
+    clientforum_clean_request();
     $action = $_REQUEST['forumaction'] ?? '';
 
     // The admin area runs from WHMCS's admin folder, so the path steps up one level.
-    echo '<link rel="stylesheet" href="../modules/addons/clientforum/css/forum.css?v=2.2.3">';
+    echo '<link rel="stylesheet" href="../modules/addons/clientforum/css/forum.css?v=' . CLIENTFORUM_VERSION . '">';
     echo '<div class="clientforum-admin">';
 
     if ($action === 'addcategory' && $_SERVER['REQUEST_METHOD'] === 'POST') {
         if (!Csrf::validate('admin_addcategory', $_POST['csrf_token'] ?? '')) {
             echo '<div class="alert alert-danger">Security check failed — please try again.</div>';
-        } elseif (mb_strlen(trim($_POST['name'] ?? '')) === 0) {
+        } elseif (clientforum_input('name') === '') {
             echo '<div class="alert alert-danger">Category name is required.</div>';
-        } elseif (mb_strlen($_POST['name']) > Forum::MAX_CATEGORY_NAME_LENGTH) {
+        } elseif (mb_strlen(clientforum_input('name')) > Forum::MAX_CATEGORY_NAME_LENGTH) {
             echo '<div class="alert alert-danger">Category name is too long (max ' . Forum::MAX_CATEGORY_NAME_LENGTH . ' characters).</div>';
         } else {
-            Forum::createCategory($_POST['name'], $_POST['sort_order'] ?? 0);
+            Forum::createCategory(clientforum_input('name'), $_POST['sort_order'] ?? 0);
             echo '<div class="alert alert-success">Category created.</div>';
         }
     }
@@ -399,18 +449,18 @@ function clientforum_output($vars)
     if ($action === 'addboard' && $_SERVER['REQUEST_METHOD'] === 'POST') {
         if (!Csrf::validate('admin_addboard', $_POST['csrf_token'] ?? '')) {
             echo '<div class="alert alert-danger">Security check failed — please try again.</div>';
-        } elseif (mb_strlen(trim($_POST['name'] ?? '')) === 0) {
+        } elseif (clientforum_input('name') === '') {
             echo '<div class="alert alert-danger">Board name is required.</div>';
-        } elseif (mb_strlen($_POST['name']) > Forum::MAX_BOARD_NAME_LENGTH) {
+        } elseif (mb_strlen(clientforum_input('name')) > Forum::MAX_BOARD_NAME_LENGTH) {
             echo '<div class="alert alert-danger">Board name is too long (max ' . Forum::MAX_BOARD_NAME_LENGTH . ' characters).</div>';
-        } elseif (mb_strlen($_POST['description'] ?? '') > Forum::MAX_BOARD_DESCRIPTION_LENGTH) {
+        } elseif (mb_strlen(clientforum_input('description')) > Forum::MAX_BOARD_DESCRIPTION_LENGTH) {
             echo '<div class="alert alert-danger">Description is too long (max ' . Forum::MAX_BOARD_DESCRIPTION_LENGTH . ' characters).</div>';
         } else {
             $productIds = isset($_POST['product_ids']) ? array_map('intval', $_POST['product_ids']) : [];
             Forum::createBoard(
-                $_POST['category_id'],
-                $_POST['name'],
-                $_POST['description'] ?? '',
+                (int) ($_POST['category_id'] ?? 0),
+                clientforum_input('name'),
+                clientforum_input('description'),
                 !empty($_POST['restricted']),
                 $productIds
             );
@@ -446,9 +496,9 @@ function clientforum_output($vars)
                     echo '<div class="alert alert-danger">No client found with that email address.</div>';
                 } else {
                     $newThreadClientId = (int) $clientResult['userid'];
-                    $newThreadId = Forum::createThread($newThreadBoardId, $newThreadClientId, $newThreadTitle, $newThreadBody);
+                    $newThreadId = Forum::createThread($newThreadBoardId, $newThreadClientId, $newThreadTitle, $newThreadBody, true);
                     clientforum_notify_new_thread($newThreadId, $newThreadBoard->name, 'New thread posted by admin');
-                    echo '<div class="alert alert-success">Thread created. <a href="index.php?m=clientforum&forumaction=thread&thread_id=' . (int) $newThreadId . '" target="_blank">View it &rarr;</a></div>';
+                    echo '<div class="alert alert-success">Thread created. <a href="../index.php?m=clientforum&forumaction=thread&thread_id=' . (int) $newThreadId . '" target="_blank">View it &rarr;</a></div>';
                 }
             }
         }
@@ -469,8 +519,10 @@ function clientforum_output($vars)
         } else {
             $thread = Forum::getThread((int) $_POST['thread_id']);
             $field = $_POST['field'];
-            Forum::setThreadFlag((int) $_POST['thread_id'], $field, !$thread->$field);
-            echo '<div class="alert alert-success">Thread updated.</div>';
+            if ($thread && in_array($field, ['is_pinned', 'is_locked'], true)) {
+                Forum::setThreadFlag((int) $thread->id, $field, !$thread->$field);
+                echo '<div class="alert alert-success">Thread updated.</div>';
+            }
         }
     }
 
@@ -521,7 +573,7 @@ function clientforum_output($vars)
             $result = Forum::promoteTicketToThread(
                 (int) $_POST['board_id'],
                 (int) $_POST['ticket_id'],
-                $_POST['custom_title'] ?? null
+                isset($_POST['custom_title']) ? clientforum_input('custom_title') : null
             );
             $alertClass = $result['success'] ? 'alert-success' : 'alert-danger';
             echo "<div class=\"alert {$alertClass}\">" . htmlspecialchars($result['message'], ENT_QUOTES, 'UTF-8') . '</div>';
@@ -529,7 +581,7 @@ function clientforum_output($vars)
                 $promotedThreadId = $result['thread_id'];
                 $promotedBoard = Forum::getBoard((int) $_POST['board_id']);
                 clientforum_notify_new_thread($promotedThreadId, $promotedBoard->name ?? '', 'Ticket promoted to thread');
-                echo '<div class="alert alert-success"><a href="index.php?m=clientforum&forumaction=thread&thread_id=' . (int) $promotedThreadId . '" target="_blank">View the new thread &rarr;</a></div>';
+                echo '<div class="alert alert-success"><a href="../index.php?m=clientforum&forumaction=thread&thread_id=' . (int) $promotedThreadId . '" target="_blank">View the new thread &rarr;</a></div>';
             }
         }
     }
@@ -859,7 +911,7 @@ function clientforum_output($vars)
     echo '<hr><h3>Webhook Notifications</h3>';
     $slackConfigured = !empty(clientforum_get_setting('slack_webhook_url'));
     $discordConfigured = !empty(clientforum_get_setting('discord_webhook_url'));
-    $notifyEnabled = clientforum_get_setting('notify_new_thread') !== 'no';
+    $notifyEnabled = clientforum_notify_enabled();
 
     echo '<p style="font-size:13px;">';
     echo 'Slack: ' . ($slackConfigured ? '<span style="color:#3c9a5f;">configured</span>' : '<span style="color:#999;">not configured</span>') . ' &nbsp;|&nbsp; ';
@@ -887,6 +939,19 @@ function clientforum_output($vars)
 // ---------------------------------------------------------------------
 function clientforum_clientarea($vars)
 {
+    clientforum_clean_request();
+    $page = clientforum_client_page();
+    $page['requirelogin'] = true;
+    // WHMCS themes print the page title and breadcrumb as they are, so
+    // thread titles and board names are escaped here.
+    $page['pagetitle'] = clientforum_h($page['pagetitle']);
+    $page['breadcrumb'] = array_map('clientforum_h', $page['breadcrumb']);
+    $page['vars'] += ['cfVersion' => CLIENTFORUM_VERSION];
+    return $page;
+}
+
+function clientforum_client_page()
+{
     if (empty($_SESSION['uid'])) {
         // requirelogin makes WHMCS send the visitor to its own login page
         // and back here afterwards. (Before 2.2.3 this redirected to the
@@ -905,25 +970,29 @@ function clientforum_clientarea($vars)
 
     switch ($action) {
         case 'board':
-            return clientforum_view_board($clientId, (int) $_REQUEST['board_id'], (int) ($_REQUEST['page'] ?? 1));
+            return clientforum_view_board($clientId, (int) ($_REQUEST['board_id'] ?? 0), (int) ($_REQUEST['page'] ?? 1));
 
         case 'thread':
-            return clientforum_view_thread($clientId, (int) $_REQUEST['thread_id']);
+            return clientforum_view_thread($clientId, (int) ($_REQUEST['thread_id'] ?? 0));
 
         case 'newthread':
-            return clientforum_new_thread($clientId, (int) $_REQUEST['board_id']);
+            return clientforum_new_thread($clientId, (int) ($_REQUEST['board_id'] ?? 0));
 
         case 'reply':
-            return clientforum_reply($clientId, (int) $_REQUEST['thread_id']);
+            return clientforum_reply($clientId, (int) ($_REQUEST['thread_id'] ?? 0));
 
         case 'editpost':
-            return clientforum_edit_post($clientId, (int) $_REQUEST['post_id']);
+            return clientforum_edit_post($clientId, (int) ($_REQUEST['post_id'] ?? 0));
 
         case 'markbestanswer':
-            return clientforum_mark_best_answer($clientId, (int) $_REQUEST['thread_id']);
+            // Saves the best answer, then redirects back to the thread (never returns)
+            clientforum_mark_best_answer($clientId, (int) ($_REQUEST['thread_id'] ?? 0));
+            exit;
 
         case 'unmarkbestanswer':
-            return clientforum_unmark_best_answer($clientId, (int) $_REQUEST['thread_id']);
+            // Clears the best answer, then redirects back to the thread (never returns)
+            clientforum_unmark_best_answer($clientId, (int) ($_REQUEST['thread_id'] ?? 0));
+            exit;
 
         case 'leaderboard':
             return clientforum_view_leaderboard($clientId);
@@ -965,7 +1034,7 @@ function clientforum_view_leaderboard($clientId)
 
 function clientforum_search($clientId)
 {
-    $query = trim($_GET['q'] ?? '');
+    $query = mb_substr(trim(clientforum_decode($_GET['q'] ?? '')), 0, 200);
     $results = $query !== '' ? Forum::searchThreads($clientId, $query, 30) : [];
 
     // Attach each result's board name for display — one pass over the
@@ -996,17 +1065,21 @@ function clientforum_view_board($clientId, $boardId, $page)
         return ['pagetitle' => 'Forum', 'breadcrumb' => [], 'templatefile' => 'error', 'vars' => ['message' => 'You do not have access to this board.']];
     }
 
-    $threads = Forum::getThreads($boardId, $page);
+    $perPage = max(5, min(100, (int) clientforum_get_setting('posts_per_page') ?: 20));
+    $pages = max(1, (int) ceil(Forum::countThreads($boardId) / $perPage));
+    $page = max(1, min($pages, $page));
+    $threads = Forum::getThreads($boardId, $page, $perPage);
     return [
         'pagetitle' => $board->name,
         'breadcrumb' => ['index.php?m=clientforum' => 'Forum', '#' => $board->name],
         'templatefile' => 'board',
         'requirelogin' => true,
-        'vars' => ['board' => $board, 'threads' => $threads, 'page' => $page],
+        'vars' => ['board' => $board, 'threads' => $threads, 'page' => $page, 'pages' => $pages],
     ];
 }
 
-function clientforum_view_thread($clientId, $threadId)
+/** $error and $draft: why a reply was refused, and its text, so nothing typed is lost. */
+function clientforum_view_thread($clientId, $threadId, $error = null, $draft = '')
 {
     $thread = Forum::getThread($threadId);
     if (!$thread) {
@@ -1040,7 +1113,7 @@ function clientforum_view_thread($clientId, $threadId)
     // Only the thread starter or staff can mark/unmark a best answer —
     // computed once here so the template doesn't need its own copy of
     // this permission logic.
-    $canMarkBestAnswer = ((int) $thread->client_id === (int) $clientId) || Forum::isStaffSession();
+    $canMarkBestAnswer = Forum::canSetBestAnswer($thread, $clientId);
 
     return [
         'pagetitle' => $thread->title,
@@ -1059,6 +1132,8 @@ function clientforum_view_thread($clientId, $threadId)
             'bestAnswerToken' => Csrf::token('client_bestanswer_' . $threadId),
             'maxBodyLength' => Forum::MAX_BODY_LENGTH,
             'canMarkBestAnswer' => $canMarkBestAnswer,
+            'error' => $error,
+            'draft' => $draft,
         ],
     ];
 }
@@ -1100,6 +1175,8 @@ function clientforum_new_thread($clientId, $boardId)
         'requirelogin' => true,
         'vars' => [
             'board' => $board,
+            'title' => $title ?? '',
+            'body' => $body ?? '',
             'error' => $error,
             'csrfToken' => Csrf::token('client_newthread_' . $boardId),
             'maxTitleLength' => Forum::MAX_TITLE_LENGTH,
@@ -1115,22 +1192,25 @@ function clientforum_reply($clientId, $threadId)
         return ['pagetitle' => 'Forum', 'breadcrumb' => [], 'templatefile' => 'error', 'vars' => ['message' => 'Thread not found.']];
     }
 
-    if ($_SERVER['REQUEST_METHOD'] === 'POST') {
-        $body = clientforum_input('body');
-        $tokenOk = Csrf::validate('client_reply_' . $threadId, $_POST['csrf_token'] ?? '');
+    if (!Forum::clientCanAccessBoard($clientId, $thread->board_id)) {
+        return ['pagetitle' => 'Forum', 'breadcrumb' => [], 'templatefile' => 'error', 'vars' => ['message' => 'You do not have access to this board.']];
+    }
 
-        if ($tokenOk
-            && $body !== ''
-            && mb_strlen($body) <= Forum::MAX_BODY_LENGTH
-            && Forum::checkAndConsumeRateLimit($clientId)
-        ) {
+    $body = clientforum_input('body');
+    if ($_SERVER['REQUEST_METHOD'] === 'POST' && $body !== '' && !$thread->is_locked) {
+        if (!Csrf::validate('client_reply_' . $threadId, $_POST['csrf_token'] ?? '')) {
+            $error = 'This page had expired, so your reply was not posted. Please press Post Reply again.';
+        } elseif (mb_strlen($body) > Forum::MAX_BODY_LENGTH) {
+            $error = 'Your reply is too long (max ' . Forum::MAX_BODY_LENGTH . ' characters).';
+        } elseif (!Forum::checkAndConsumeRateLimit($clientId)) {
+            $error = 'You are posting too quickly. Please wait a moment and try again.';
+        } else {
             Forum::createPost($threadId, $clientId, $body);
+            $error = null;
         }
-        // Reply is a redirect-back-to-thread flow either way (no dedicated
-        // error page for a reply) — a rejected reply just doesn't get
-        // posted. If you want inline error messaging here later, switch
-        // this to render the thread template directly with an $error var
-        // instead of redirecting.
+        if ($error !== null) {
+            return clientforum_view_thread($clientId, $threadId, $error, $body);
+        }
     }
 
     header("Location: index.php?m=clientforum&forumaction=thread&thread_id={$threadId}");
@@ -1145,7 +1225,7 @@ function clientforum_edit_post($clientId, $postId)
     }
 
     if (!Forum::canEditPost($post, $clientId)) {
-        return ['pagetitle' => 'Forum', 'breadcrumb' => [], 'templatefile' => 'error', 'vars' => ['message' => 'You can only edit your own posts.']];
+        return ['pagetitle' => 'Forum', 'breadcrumb' => [], 'templatefile' => 'error', 'vars' => ['message' => 'You can only edit your own posts, while the thread is open.']];
     }
 
     $thread = Forum::getThread($post->thread_id);
@@ -1180,6 +1260,12 @@ function clientforum_edit_post($clientId, $postId)
         }
     }
 
+    $post = clientforum_decode_post_for_edit($post, $thread);
+    if ($error !== null) {
+        $post->body = $body;
+        $thread->title = $title ?? $thread->title;
+    }
+
     return [
         'pagetitle' => 'Edit Post',
         'breadcrumb' => [
@@ -1190,7 +1276,7 @@ function clientforum_edit_post($clientId, $postId)
         'templatefile' => 'editpost',
         'requirelogin' => true,
         'vars' => [
-            'post' => clientforum_decode_post_for_edit($post, $thread),
+            'post' => $post,
             'thread' => $thread,
             'isFirstPost' => $isFirstPost,
             'error' => $error,
@@ -1201,6 +1287,11 @@ function clientforum_edit_post($clientId, $postId)
     ];
 }
 
+/**
+ * Marks a best answer, then redirects back to the thread and exits.
+ *
+ * @return void Never returns
+ */
 function clientforum_mark_best_answer($clientId, $threadId)
 {
     if ($_SERVER['REQUEST_METHOD'] === 'POST'
@@ -1219,6 +1310,11 @@ function clientforum_mark_best_answer($clientId, $threadId)
     exit;
 }
 
+/**
+ * Clears the best answer, then redirects back to the thread and exits.
+ *
+ * @return void Never returns
+ */
 function clientforum_unmark_best_answer($clientId, $threadId)
 {
     if ($_SERVER['REQUEST_METHOD'] === 'POST'

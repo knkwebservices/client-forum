@@ -29,6 +29,11 @@ class Markdown
 {
     public static function toHtml($raw)
     {
+        // Step 0: NUL bytes are reserved for the internal placeholders
+        // below. Strip any from user input so a post can never forge a
+        // placeholder and get one link's HTML pasted inside another.
+        $raw = str_replace("\0", '', (string) $raw);
+
         // Step 1: escape everything. Nothing past this point is allowed
         // to introduce raw < > & from user input again.
         $text = htmlspecialchars($raw, ENT_QUOTES, 'UTF-8');
@@ -56,7 +61,7 @@ class Markdown
         // parked behind a placeholder so the bare-URL pass below can't
         // re-link the URL sitting inside its href.
         $links = [];
-        $text = preg_replace_callback('/\[([^\]\n]+)\]\(\s*(https?:\/\/[^\s)]+)\s*\)/', function ($m) use (&$links) {
+        $text = preg_replace_callback('/\[([^\]\n]+)\]\(\s*(https?:\/\/[^\s)\x00]+)\s*\)/', function ($m) use (&$links) {
             $placeholder = "\x00LINK" . count($links) . "\x00";
             $links[] = '<a href="' . $m[2] . '" target="_blank" rel="nofollow noopener noreferrer">' . trim($m[1]) . '</a>';
             return $placeholder;
@@ -86,8 +91,13 @@ class Markdown
 
         // Links go back in only now, so underscores or asterisks inside a
         // URL (my_page_name) never get turned into <em> tags.
+        // One strtr() pass, so a restored link is never searched again.
+        $linkMap = [];
         foreach ($links as $i => $link) {
-            $text = str_replace("\x00LINK{$i}\x00", $link, $text);
+            $linkMap["\x00LINK{$i}\x00"] = $link;
+        }
+        if ($linkMap) {
+            $text = strtr($text, $linkMap);
         }
 
         // Step 6: line-by-line block structure (headings, lists,
@@ -183,11 +193,15 @@ class Markdown
         $result = implode("\n", $html);
 
         // Step 7: swap the code-block/inline-code placeholders back in.
+        $codeMap = [];
         foreach ($codeBlocks as $i => $block) {
-            $result = str_replace("\x00CODEBLOCK{$i}\x00", $block, $result);
+            $codeMap["\x00CODEBLOCK{$i}\x00"] = $block;
         }
         foreach ($inlineCode as $i => $code) {
-            $result = str_replace("\x00INLINECODE{$i}\x00", $code, $result);
+            $codeMap["\x00INLINECODE{$i}\x00"] = $code;
+        }
+        if ($codeMap) {
+            $result = strtr($result, $codeMap);
         }
 
         return $result;

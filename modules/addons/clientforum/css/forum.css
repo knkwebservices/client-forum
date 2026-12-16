@@ -183,3 +183,5 @@
 }
 .clientforum-admin input[type="checkbox"] { margin-right: 4px; vertical-align: middle; }
 .clientforum-admin label { font-weight: normal; }
+
+.cf-pager { display: flex; gap: 10px; align-items: center; margin: 4px 0 16px; }

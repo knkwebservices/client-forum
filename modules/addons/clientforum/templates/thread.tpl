@@ -49,14 +49,15 @@
   {if $thread->is_locked}
     <div class="alert alert-warning">This thread is locked and no longer accepting replies.</div>
   {else}
-    <form method="post" action="index.php?m=clientforum&forumaction=reply&thread_id={$thread->id}" class="cf-reply-form">
+    <form method="post" action="index.php?m=clientforum&forumaction=reply&thread_id={$thread->id}" class="cf-reply-form" id="cf-reply">
+      {if $error}<div class="alert alert-danger">{$error|escape}</div>{/if}
       <input type="hidden" name="csrf_token" value="{$csrfToken}">
-      <textarea id="cf-reply-body" name="body" rows="5" class="form-control" placeholder="Write a reply... (Markdown supported)" maxlength="{$maxBodyLength}" required></textarea>
+      <textarea id="cf-reply-body" name="body" rows="5" class="form-control" placeholder="Write a reply... (Markdown supported)" maxlength="{$maxBodyLength}" required>{$draft|escape}</textarea>
       <div class="cf-editor-hint">Supports **bold**, *italic*, `code`, [links](https://...), lists, and &gt; quotes.</div>
       <br>
       <button type="submit" class="btn btn-primary">Post Reply</button>
     </form>
-    <script src="modules/addons/clientforum/js/editor.js?v=2.2.3"></script>
+    <script src="modules/addons/clientforum/js/editor.js?v={$cfVersion}"></script>
     <script>attachMarkdownEditor('cf-reply-body');</script>
   {/if}
 

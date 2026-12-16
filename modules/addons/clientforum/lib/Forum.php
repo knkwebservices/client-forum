@@ -119,9 +119,15 @@ class Forum
             ->where('board_id', $boardId)
             ->orderByDesc('is_pinned')
             ->orderByDesc('last_post_at')
+            ->orderByDesc('id')
             ->offset(($page - 1) * $perPage)
             ->limit($perPage)
             ->get();
+    }
+
+    public static function countThreads($boardId)
+    {
+        return Capsule::table('mod_forum_threads')->where('board_id', $boardId)->count();
     }
 
     public static function getThread($threadId)
@@ -131,7 +137,7 @@ class Forum
 
     public static function getPosts($threadId)
     {
-        return Capsule::table('mod_forum_posts')
+        return self::plainNames(Capsule::table('mod_forum_posts')
             ->join('tblclients', 'tblclients.id', '=', 'mod_forum_posts.client_id')
             ->where('thread_id', $threadId)
             // Ordered by id, not created_at: ids only ever go up, while
@@ -143,7 +149,7 @@ class Forum
                 'tblclients.firstname',
                 'tblclients.lastname'
             )
-            ->get();
+            ->get());
     }
 
     public static function getPost($postId)
@@ -157,11 +163,32 @@ class Forum
         return Capsule::table('mod_forum_posts')->where('thread_id', $threadId)->min('id');
     }
 
-    /** Same ownership rule as best-answer marking: the post's own author, or staff. */
+    /** Staff, or the post's own author while the thread is open and they can still see the board. */
     public static function canEditPost($post, $clientId)
     {
         if (!$post) return false;
-        return ((int) $post->client_id === (int) $clientId) || self::isStaffSession();
+        if (self::isStaffSession()) return true;
+        if ((int) $post->client_id !== (int) $clientId) return false;
+        $thread = self::getThread($post->thread_id);
+        return $thread && !$thread->is_locked && self::clientCanAccessBoard($clientId, $thread->board_id);
+    }
+
+    /** Staff, or the thread starter while they can still see the board. */
+    public static function canSetBestAnswer($thread, $clientId)
+    {
+        return self::isStaffSession()
+            || ((int) $thread->client_id === (int) $clientId && self::clientCanAccessBoard($clientId, $thread->board_id));
+    }
+
+    /** WHMCS stores client names HTML-encoded (O&#039;Neil). Gives them back as typed; every page escapes them when printing. */
+    public static function plainNames($rows)
+    {
+        foreach ($rows as $row) {
+            foreach (['firstname', 'lastname'] as $field) {
+                $row->$field = html_entity_decode((string) $row->$field, ENT_QUOTES | ENT_HTML5, 'UTF-8');
+            }
+        }
+        return $rows;
     }
 
     /**
@@ -396,13 +423,46 @@ class Forum
         });
     }
 
-    /** True if the currently logged-in session is a WHMCS admin browsing the client area (used for staff badges). */
+    /**
+     * True if the person browsing is a WHMCS admin whose role has access to
+     * the Client Forum addon (Addon Modules > Configure > Access Control).
+     * This unlocks the moderator tools, so any other admin who logs in as a
+     * client is treated as a normal member.
+     */
     public static function isStaffSession()
     {
-        return isset($_SESSION['adminid']) && (int) $_SESSION['adminid'] > 0;
+        static $known = [];
+        $adminId = (int) ($_SESSION['adminid'] ?? 0);
+        if ($adminId <= 0) {
+            return false;
+        }
+        if (!isset($known[$adminId])) {
+            $role = Capsule::table('tbladmins')->where('id', $adminId)->where('disabled', 0)->value('roleid');
+            $access = (string) Capsule::table('tbladdonmodules')
+                ->where('module', 'clientforum')->where('setting', 'access')->value('value');
+            $known[$adminId] = $role !== null
+                && in_array((int) $role, array_map('intval', array_filter(explode(',', $access), 'strlen')), true);
+        }
+        return $known[$adminId];
     }
 
-    public static function createThread($boardId, $clientId, $title, $body)
+    /**
+     * Whether a post written now under this client account gets the Staff
+     * badge: only from the staff member's own client account (matched by
+     * email), never while helping a customer logged in as them.
+     */
+    protected static function isStaffAuthor($clientId)
+    {
+        if (!self::isStaffSession()) {
+            return false;
+        }
+        $admin = trim((string) Capsule::table('tbladmins')->where('id', (int) $_SESSION['adminid'])->value('email'));
+        $client = trim((string) Capsule::table('tblclients')->where('id', (int) $clientId)->value('email'));
+        return $admin !== '' && strcasecmp($admin, $client) === 0;
+    }
+
+    /** $asStaff: true or false to set the Staff badge, null to work it out from who is posting. */
+    public static function createThread($boardId, $clientId, $title, $body, $asStaff = null)
     {
         $now = date('Y-m-d H:i:s');
         $title = mb_substr(trim($title), 0, self::MAX_TITLE_LENGTH);
@@ -421,7 +481,7 @@ class Forum
             'thread_id' => $threadId,
             'client_id' => $clientId,
             'body' => $body,
-            'is_staff_post' => self::isStaffSession() ? 1 : 0,
+            'is_staff_post' => ($asStaff ?? self::isStaffAuthor($clientId)) ? 1 : 0,
             'created_at' => $now,
         ]);
 
@@ -445,7 +505,7 @@ class Forum
             'thread_id' => $threadId,
             'client_id' => $clientId,
             'body' => $body,
-            'is_staff_post' => self::isStaffSession() ? 1 : 0,
+            'is_staff_post' => self::isStaffAuthor($clientId) ? 1 : 0,
             'created_at' => $now,
         ]);
 
@@ -526,13 +586,13 @@ class Forum
      */
     public static function getLeaderboard($limit = 20)
     {
-        return Capsule::table('mod_forum_karma')
+        return self::plainNames(Capsule::table('mod_forum_karma')
             ->join('tblclients', 'tblclients.id', '=', 'mod_forum_karma.client_id')
             ->where('mod_forum_karma.points', '>', 0)
             ->orderByDesc('mod_forum_karma.points')
             ->limit($limit)
             ->select('mod_forum_karma.client_id', 'mod_forum_karma.points', 'tblclients.firstname', 'tblclients.lastname')
-            ->get();
+            ->get());
     }
 
     /** This client's own rank (1-based) and point total, for "you are #N" context above the table. Null points if they've never earned any. */
@@ -563,8 +623,7 @@ class Forum
             return ['success' => false, 'message' => 'Thread not found.'];
         }
 
-        $isOwner = ((int) $thread->client_id === (int) $actingClientId);
-        if (!$isOwner && !self::isStaffSession()) {
+        if (!self::canSetBestAnswer($thread, $actingClientId)) {
             return ['success' => false, 'message' => 'Only the thread starter or staff can mark a best answer.'];
         }
 
@@ -616,8 +675,7 @@ class Forum
             return ['success' => false, 'message' => 'Thread not found.'];
         }
 
-        $isOwner = ((int) $thread->client_id === (int) $actingClientId);
-        if (!$isOwner && !self::isStaffSession()) {
+        if (!self::canSetBestAnswer($thread, $actingClientId)) {
             return ['success' => false, 'message' => 'Only the thread starter or staff can unmark a best answer.'];
         }
 
@@ -674,7 +732,7 @@ class Forum
             $firstMessage = '(No message content found on the original ticket.)';
         }
 
-        $threadId = self::createThread($boardId, (int) $result['userid'], $title, $firstMessage);
+        $threadId = self::createThread($boardId, (int) $result['userid'], $title, $firstMessage, false);
         Capsule::table('mod_forum_threads')->where('id', $threadId)->update(['source_ticket_id' => (int) $ticketId]);
 
         // Best-effort: leave an internal note on the ticket linking back

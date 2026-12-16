@@ -2,7 +2,33 @@
 
 All notable changes to Client Forum are documented here.
 
-The current free version is 2.2.3. All features below are included at no cost, with no license key required.
+The current free version is 2.2.4. All features below are included at no cost, with no license key required.
+
+## [2.2.4] — 2026-12-16 — Free Release
+
+This release fixes several security problems. Please update.
+
+### Security
+- A thread title with HTML in it could run a script in the page title and breadcrumb of the thread page. Both are cleaned now.
+- A specially crafted post could inject a script into the thread page. Posts are now cleaned before they are formatted, and the editor preview too.
+- Members could reply to a thread on a board they don't have access to. Replies now check board access.
+- Members can't edit a post or mark a best answer on a board they can no longer see, or edit a post in a locked thread.
+- Admins who log in as a client only get the moderator tools if their admin role has access to the Client Forum addon. Anyone else is treated as a normal member.
+- Slack and Discord alerts no longer ping @everyone, @here or <!channel> when a thread title contains them.
+
+### Fixed
+- Boards with more than 20 threads had no way to reach the older ones. They now have pages, and Threads Per Page under Configure sets how many show.
+- A reply that was refused (posting too quickly, too long, or the page had expired) was lost without a word. The text is kept now, with the reason. New threads and edits keep their text too.
+- The page title no longer shows twice on themes that print their own, such as Six, including the "Forum" heading on the forum home page.
+- The Recent Forum Activity box on the client home page never showed.
+- Names with an apostrophe or & showed as codes. Category and board names with & or quotes are corrected by the update.
+- Staff who log in as a customer now post as that customer, without the Staff badge. A ticket promoted to a thread no longer gets it either.
+- Unticking Notify on New Thread now switches it off.
+- "View it" links after creating a thread or promoting a ticket in the admin area open the thread again.
+- The forum stylesheet now also loads on friendly URLs such as knowledgebase articles.
+
+### Upgrading
+Upload the new files over your existing install, then open the Client Forum admin page once. Your boards, threads and posts are kept.
 
 ## [2.2.3] — Free Release
 

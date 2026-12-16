@@ -23,7 +23,9 @@
 
   // Small mirror of lib/Markdown.php's subset, for preview only.
   function renderPreview(raw) {
-    var text = escapeHtml(raw).replace(/\r\n/g, '\n');
+    // NUL is reserved for the placeholders below; strip it from input so
+    // typed text can never forge one. Mirrors lib/Markdown.php.
+    var text = escapeHtml(String(raw).replace(/\u0000/g, '')).replace(/\r\n/g, '\n');
 
     var codeBlocks = [];
     text = text.replace(/```([a-zA-Z0-9_-]*)\n([\s\S]*?)```/g, function (m, lang, code) {
@@ -40,7 +42,7 @@
     });
 
     var links = [];
-    text = text.replace(/\[([^\]\n]+)\]\(\s*(https?:\/\/[^\s)]+)\s*\)/g, function (m, label, url) {
+    text = text.replace(/\[([^\]\n]+)\]\(\s*(https?:\/\/[^\s)\u0000]+)\s*\)/g, function (m, label, url) {
       var idx = links.length;
       links.push('<a href="' + url + '" target="_blank" rel="nofollow noopener noreferrer">' + label.trim() + '</a>');
       return '\u0000LINK' + idx + '\u0000';
@@ -58,8 +60,9 @@
     text = text.replace(/\*\*([^*\n]+)\*\*/g, '<strong>$1</strong>');
     text = text.replace(/\*([^*\n]+)\*/g, '<em>$1</em>');
     text = text.replace(/(^|[^\w])_([^_\n]+)_(?!\w)/g, '$1<em>$2</em>');
-    links.forEach(function (link, i) {
-      text = text.split('\u0000LINK' + i + '\u0000').join(link);
+    // One pass, so a restored link is never searched again.
+    text = text.replace(/\u0000LINK(\d+)\u0000/g, function (m, i) {
+      return links[i] !== undefined ? links[i] : '';
     });
 
     var lines = text.split('\n');
@@ -126,11 +129,9 @@
     flushPara(); closeBlocks();
 
     var result = html.join('\n');
-    codeBlocks.forEach(function (block, i) {
-      result = result.split('\u0000CODEBLOCK' + i + '\u0000').join(block);
-    });
-    inlineCode.forEach(function (code, i) {
-      result = result.split('\u0000INLINECODE' + i + '\u0000').join(code);
+    result = result.replace(/\u0000(CODEBLOCK|INLINECODE)(\d+)\u0000/g, function (m, kind, i) {
+      var src = kind === 'CODEBLOCK' ? codeBlocks : inlineCode;
+      return src[i] !== undefined ? src[i] : '';
     });
     return result;
   }
