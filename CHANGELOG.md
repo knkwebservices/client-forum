@@ -2,7 +2,16 @@
 
 All notable changes to Client Forum are documented here.
 
-The current free version is 2.2.4. All features below are included at no cost, with no license key required.
+The current free version is 2.3.0. All features below are included at no cost, with no license key required.
+
+## [2.3.0] — 2026-12-17 — Free Release
+
+### Added
+- One-click updates. When a new version is out, click Update on the Client Forum admin page.
+- Updates are checked for K & K Web Services' signature and your files are backed up first. If anything fails, your previous version is put back.
+- Update notice. Once a day the forum checks knkws.com for a newer version. Nothing about your install is sent. You can switch it off under Configure.
+
+No license key is needed. The forum is still free and open source.
 
 ## [2.2.4] — 2026-12-16 — Free Release
 

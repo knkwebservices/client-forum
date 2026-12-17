@@ -6,8 +6,8 @@ Client Forum integrates directly with your WHMCS client area's authentication sy
 
 | Version | Supported |
 | ------- | --------- |
-| 2.2.x (latest free release) | ✅ |
-| < 2.2.0 | ❌ |
+| 2.3.x (latest free release) | ✅ |
+| < 2.3.0 | ❌ |
 
 Only the current release is actively maintained. If you're running an older version, please update before reporting an issue that may already be fixed.
 

@@ -16,11 +16,13 @@ use WHMCS\Database\Capsule;
 use ClientForum\Forum;
 use ClientForum\Csrf;
 use ClientForum\Markdown;
+use ClientForum\Updater;
 use ClientForum\Webhook;
 
 require_once __DIR__ . '/lib/Forum.php';
 require_once __DIR__ . '/lib/Csrf.php';
 require_once __DIR__ . '/lib/Markdown.php';
+require_once __DIR__ . '/lib/Updater.php';
 require_once __DIR__ . '/lib/Webhook.php';
 
 /**
@@ -64,7 +66,7 @@ function clientforum_input($key)
 }
 
 /** The forum's version, also used to load fresh CSS and JavaScript after an update. */
-const CLIENTFORUM_VERSION = '2.2.4';
+const CLIENTFORUM_VERSION = '2.3.0';
 
 /**
  * Posts saved before v2.2.1 may already contain encoded entities;
@@ -121,10 +123,42 @@ function clientforum_set_setting($name, $value)
 }
 
 /** WHMCS saves an unticked box as an empty value. Never saved at all means the default, on. */
-function clientforum_notify_enabled()
+function clientforum_setting_on($name)
 {
-    $value = clientforum_get_setting('notify_new_thread');
+    $value = clientforum_get_setting($name);
     return $value === null || !in_array(strtolower(trim((string) $value)), ['', 'no', 'off', '0'], true);
+}
+
+/** Update notice and one-click updates (lib/Updater.php). */
+function clientforum_updater()
+{
+    return new Updater([
+        'key' => 'clientforum',
+        'name' => 'Client Forum',
+        'version' => CLIENTFORUM_VERSION,
+        'dir' => __DIR__,
+        'roots' => ['modules/addons/clientforum/' => __DIR__],
+        'marker' => 'lib/Forum.php',
+        'enabled' => clientforum_setting_on('update_notice'),
+        'load' => function () {
+            return json_decode((string) clientforum_get_setting('update_state'), true);
+        },
+        'save' => function (array $state) {
+            clientforum_set_setting('update_state', json_encode($state));
+        },
+        'upgrade' => 'clientforum_finish_upgrade',
+    ]);
+}
+
+/** Runs the upgrade step for new files if WHMCS hasn't already done it. */
+function clientforum_finish_upgrade()
+{
+    $installed = (string) clientforum_get_setting('version');
+    $current = CLIENTFORUM_VERSION . '-free';
+    if ($installed !== $current) {
+        clientforum_upgrade(['version' => $installed]);
+        clientforum_set_setting('version', $current);
+    }
 }
 
 /**
@@ -137,7 +171,7 @@ function clientforum_notify_enabled()
  */
 function clientforum_notify_new_thread($threadId, $boardName, $context = 'New thread')
 {
-    if (!clientforum_notify_enabled()) {
+    if (!clientforum_setting_on('notify_new_thread')) {
         return;
     }
 
@@ -216,6 +250,12 @@ function clientforum_config()
                 'Type' => 'yesno',
                 'Default' => 'yes',
                 'Description' => 'Ping the configured webhook(s) whenever a client posts a new thread, including threads created via ticket promotion.',
+            ],
+            'update_notice' => [
+                'FriendlyName' => 'Update Notice',
+                'Type' => 'yesno',
+                'Default' => 'yes',
+                'Description' => 'Check knkws.com once a day for a newer version and show it on the Client Forum admin page. Nothing about your install is sent.',
             ],
         ],
     ];
@@ -432,6 +472,18 @@ function clientforum_output($vars)
     // The admin area runs from WHMCS's admin folder, so the path steps up one level.
     echo '<link rel="stylesheet" href="../modules/addons/clientforum/css/forum.css?v=' . CLIENTFORUM_VERSION . '">';
     echo '<div class="clientforum-admin">';
+
+    clientforum_finish_upgrade();
+    $updater = clientforum_updater();
+    if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['knk_update'])) {
+        if (!Csrf::validate('admin_update', $_POST['csrf_token'] ?? '')) {
+            echo '<div class="alert alert-danger">Security check failed. Please try again.</div>';
+        } elseif ($updateResult = $updater->handle($_POST)) {
+            echo '<div class="alert ' . ($updateResult[0] === 'message' ? 'alert-success' : 'alert-danger') . '">' . clientforum_h($updateResult[1]) . '</div>';
+            logActivity('Client Forum: ' . $updateResult[1]);
+        }
+    }
+    echo $updater->notice('addonmodules.php?module=clientforum', Csrf::field('admin_update'));
 
     if ($action === 'addcategory' && $_SERVER['REQUEST_METHOD'] === 'POST') {
         if (!Csrf::validate('admin_addcategory', $_POST['csrf_token'] ?? '')) {
@@ -911,7 +963,7 @@ function clientforum_output($vars)
     echo '<hr><h3>Webhook Notifications</h3>';
     $slackConfigured = !empty(clientforum_get_setting('slack_webhook_url'));
     $discordConfigured = !empty(clientforum_get_setting('discord_webhook_url'));
-    $notifyEnabled = clientforum_notify_enabled();
+    $notifyEnabled = clientforum_setting_on('notify_new_thread');
 
     echo '<p style="font-size:13px;">';
     echo 'Slack: ' . ($slackConfigured ? '<span style="color:#3c9a5f;">configured</span>' : '<span style="color:#999;">not configured</span>') . ' &nbsp;|&nbsp; ';
